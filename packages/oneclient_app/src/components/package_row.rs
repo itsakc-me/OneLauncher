@@ -15,7 +15,7 @@ use crate::hooks::{
 };
 use crate::i18n::{t, tf};
 use crate::routes::Route;
-use crate::theme::colors;
+use crate::theme::{colors, rounded, text_size};
 use crate::ui::{ImageFallbackExt, border_all_color};
 use crate::utils::format_size;
 
@@ -26,7 +26,6 @@ pub(crate) const GRID_MIN_W: f32 = 290.;
 const GRID_CARD_PADDING: f32 = 14.;
 const BADGE_STRIP_H: f32 = 20.;
 const BADGE_STRIP_LIFT: f32 = 2.;
-const TAG_LETTER_SPACING: f32 = 0.6;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum CardLayout {
@@ -41,6 +40,12 @@ impl From<oneclient_core::settings::ViewLayout> for CardLayout {
             oneclient_core::settings::ViewLayout::List => CardLayout::List,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum CopyStatus {
+    Loaded,
+    Skipped,
 }
 
 #[derive(Clone, PartialEq)]
@@ -70,9 +75,7 @@ pub struct PackageEntry {
     pub deleted: bool,
     /// Only set for browser-installed content bundle packages use the bundle update flow
     pub update_available: bool,
-    pub shadowed: bool,
-    /// The user's own copy, older than the bundle's the loader picks over it
-    pub outranked: bool,
+    pub copy_status: Option<CopyStatus>,
     /// Other copies of this mod the loader ignores, folded into this row
     pub copies: Vec<PackageEntry>,
     /// Recency badge state cleared once the user views the list
@@ -81,6 +84,10 @@ pub struct PackageEntry {
     pub bisect_role: Option<BisectRole>,
     pub locked: bool,
     pub modpack: Option<String>,
+    /// RFC 3339 so string order matches time order
+    pub added_at: Option<String>,
+    /// When the installed version was released RFC 3339
+    pub published_at: Option<String>,
 }
 
 impl PackageEntry {
@@ -102,6 +109,29 @@ impl PackageEntry {
             SeenStatus::New => Some(new_badge()),
             SeenStatus::Updated => Some(updated_badge()),
             SeenStatus::Seen => None,
+        }
+    }
+
+    pub fn added_label(&self) -> Option<String> {
+        self.copy_status?;
+        let added = chrono::DateTime::parse_from_rfc3339(self.added_at.as_deref()?).ok()?;
+        Some(tf(
+            "oneclient.components.package_row.added",
+            &[&crate::ui::fmt_local_datetime(added)],
+        ))
+    }
+
+    pub fn copy_badge(&self) -> Option<Element> {
+        match self.copy_status? {
+            CopyStatus::Loaded => Some(status_tag(
+                t("oneclient.components.package_row.loaded"),
+                colors::success(),
+            )),
+            CopyStatus::Skipped => Some(pill(
+                None,
+                t("oneclient.components.package_row.skipped").to_string(),
+                colors::fg_secondary(),
+            )),
         }
     }
 
@@ -176,7 +206,7 @@ impl PackageRow {
 }
 
 impl KeyExt for PackageRow {
-    fn write_key(&mut self) -> &mut DiffKey {
+    fn key_mut(&mut self) -> &mut DiffKey {
         &mut self.key
     }
 }
@@ -267,7 +297,7 @@ impl Component for PackageRow {
                 .width(Size::percent(100.))
                 .height(Size::percent(100.))
                 .layer(Layer::Relative(16))
-                .corner_radius(CornerRadius::new_all(radius))
+                .corner_radius(rounded(radius))
                 .maybe(self.selected, |el| {
                     el.background(colors::brand().with_a(28)).border(
                         border_all_color(2., colors::brand()).alignment(BorderAlignment::Inner),
@@ -572,9 +602,12 @@ fn list_card(
         .cross_align(Alignment::Center)
         .spacing(12.)
         .padding(Gaps::new_all(10.))
-        .corner_radius(CornerRadius::new_all(8.))
+        .corner_radius(rounded(8.))
         .background(colors::card())
         .content(Content::Flex)
+        .maybe(item.copy_status == Some(CopyStatus::Skipped), |el| {
+            el.opacity(0.5)
+        })
         .on_secondary_down(on_secondary(on_context.clone()))
         .child(package_info(item, package_type, cluster_id, icon))
         .maybe_child(on_copies.map(|on_press| copies_button(copies, on_press)))
@@ -606,7 +639,11 @@ pub(crate) fn grid_card(
         (false, false) => colors::component_bg_disabled(),
     };
 
-    let alpha = if enabled { 255u8 } else { 115u8 };
+    let alpha = if enabled && item.copy_status != Some(CopyStatus::Skipped) {
+        255u8
+    } else {
+        115u8
+    };
 
     let border = if !hovering {
         colors::component_border()
@@ -629,7 +666,7 @@ pub(crate) fn grid_card(
                 .child(
                     label()
                         .text(title)
-                        .font_size(14.)
+                        .font_size(text_size(14.))
                         .font_weight(FontWeight::SEMI_BOLD)
                         .max_lines(1)
                         .text_overflow(TextOverflow::Ellipsis)
@@ -648,7 +685,7 @@ pub(crate) fn grid_card(
     let description = (!item.description.is_empty()).then(|| {
         label()
             .text(item.description.clone())
-            .font_size(11.)
+            .font_size(text_size(11.))
             .line_height(1.45)
             .max_lines(2)
             .text_overflow(TextOverflow::Ellipsis)
@@ -658,8 +695,7 @@ pub(crate) fn grid_card(
     });
 
     let badged = item.is_outdated()
-        || item.shadowed
-        || item.outranked
+        || item.copy_status.is_some()
         || item.bisect_role.is_some()
         || item.modpack.is_some()
         || item.recency_badge().is_some()
@@ -680,8 +716,7 @@ pub(crate) fn grid_card(
             .maybe_child(on_copies.map(|on_press| copies_button(copies, on_press)))
             .maybe_child(item.modpack.as_deref().map(modpack_badge))
             .maybe_child(item.is_outdated().then(outdated_badge))
-            .maybe_child(item.shadowed.then(shadowed_badge))
-            .maybe_child(item.outranked.then(outranked_badge))
+            .maybe_child(item.copy_badge())
             .maybe_child(item.bisect_badge())
             .maybe_child(item.recency_badge())
             .into_element()
@@ -693,7 +728,7 @@ pub(crate) fn grid_card(
         .height(Size::fill())
         .spacing(9.)
         .padding(Gaps::new_all(GRID_CARD_PADDING))
-        .corner_radius(CornerRadius::new_all(6.))
+        .corner_radius(rounded(6.))
         .background(bg.with_a(alpha))
         .border(border_all_color(1., border))
         .content(Content::Flex)
@@ -772,6 +807,9 @@ fn grid_meta(
             muted,
         ));
     }
+    if let Some(added) = item.added_label() {
+        parts.push(meta_text(added, muted));
+    }
     if let Some(version) = &item.version {
         parts.push(meta_text(version.clone(), muted));
     }
@@ -836,7 +874,7 @@ impl Component for SourceLink {
 pub(crate) fn meta_text(text: String, color: Color) -> Element {
     label()
         .text(text)
-        .font_size(11.)
+        .font_size(text_size(11.))
         .max_lines(1)
         .color(color)
         .into_element()
@@ -860,7 +898,7 @@ impl Component for KebabButton {
             .center()
             .width(Size::px(26.))
             .height(Size::px(26.))
-            .corner_radius(CornerRadius::new_all(6.))
+            .corner_radius(rounded(6.))
             .background(if *hovered.read() {
                 colors::ghost_overlay_hover()
             } else {
@@ -923,6 +961,17 @@ fn package_info(
     let package_id = item.package_id.clone();
     let package_type = package_type.to_string();
     let title = item.name.clone();
+    let author = (!item.author.is_empty()).then(|| {
+        tf(
+            "oneclient.components.package_row.by_author",
+            &[&item.author],
+        )
+    });
+    let byline = author
+        .into_iter()
+        .chain(item.added_label())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
 
     rect()
         .horizontal()
@@ -955,7 +1004,7 @@ fn package_info(
                         .child(
                             label()
                                 .text(title)
-                                .font_size(15.)
+                                .font_size(text_size(15.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .max_lines(1)
                                 .text_overflow(TextOverflow::Ellipsis)
@@ -980,19 +1029,15 @@ fn package_info(
                         })
                         .maybe_child(item.modpack.as_deref().map(modpack_badge))
                         .maybe_child(item.is_outdated().then(outdated_badge))
-                        .maybe_child(item.shadowed.then(shadowed_badge))
-                        .maybe_child(item.outranked.then(outranked_badge))
+                        .maybe_child(item.copy_badge())
                         .maybe_child(item.bisect_badge())
                         .maybe_child(item.recency_badge()),
                 )
-                .maybe(!item.author.is_empty(), |el| {
+                .maybe(!byline.is_empty(), |el| {
                     el.child(
                         label()
-                            .text(tf(
-                                "oneclient.components.package_row.by_author",
-                                &[&item.author],
-                            ))
-                            .font_size(10.)
+                            .text(byline)
+                            .font_size(text_size(10.))
                             .max_lines(1)
                             .text_overflow(TextOverflow::Ellipsis)
                             .width(Size::fill())
@@ -1003,7 +1048,7 @@ fn package_info(
                     el.child(
                         label()
                             .text(item.description.clone())
-                            .font_size(11.)
+                            .font_size(text_size(11.))
                             .max_lines(2)
                             .text_overflow(TextOverflow::Ellipsis)
                             .width(Size::fill())
@@ -1034,7 +1079,7 @@ pub(crate) fn remote_icon(
             .width(Size::px(size))
             .height(Size::px(size))
             .aspect_ratio(AspectRatio::Min)
-            .corner_radius(CornerRadius::new_all(8.))
+            .corner_radius(rounded(8.))
             .fallback(icon_box(IconType::DotsGrid, size))
             .into_element(),
 
@@ -1048,7 +1093,7 @@ pub(crate) fn icon_box(icon: IconType, size: f32) -> Element {
         .center()
         .width(Size::px(size))
         .height(Size::px(size))
-        .corner_radius(CornerRadius::new_all(8.))
+        .corner_radius(rounded(8.))
         .background(colors::component_bg())
         .child(
             Icon::new(icon)
@@ -1063,7 +1108,7 @@ pub(crate) fn meta_size(size: u64) -> impl IntoElement {
         .maybe_child((size > 0).then(|| {
             label()
                 .text(format_size(size))
-                .font_size(11.)
+                .font_size(text_size(11.))
                 .color(colors::fg_secondary())
         }))
         .into_element()
@@ -1108,22 +1153,6 @@ fn copies_button(ignored: usize, on_press: EventHandler<()>) -> Element {
         .into_element()
 }
 
-fn shadowed_badge() -> Element {
-    pill(
-        None,
-        t("oneclient.components.package_row.shadowed").to_string(),
-        colors::brand(),
-    )
-}
-
-fn outranked_badge() -> Element {
-    pill(
-        None,
-        t("oneclient.components.package_row.outranked").to_string(),
-        colors::brand(),
-    )
-}
-
 fn new_badge() -> Element {
     status_tag(t("oneclient.components.package_row.new"), colors::success())
 }
@@ -1137,20 +1166,19 @@ fn updated_badge() -> Element {
 
 fn status_tag(text: impl Into<String>, accent: Color) -> Element {
     rect()
-        .corner_radius(CornerRadius::new_all(4.))
+        .corner_radius(rounded(4.))
         .background(colors::component_bg())
         .child(
             rect()
-                .padding(Gaps::new(1., 6., 3., 6. + TAG_LETTER_SPACING))
-                .corner_radius(CornerRadius::new_all(4.))
+                .padding(Gaps::new(1., 6., 2., 6.))
+                .corner_radius(rounded(4.))
                 .background(accent.with_a(38))
                 .border(border_all_color(1., accent.with_a(96)))
                 .child(
                     label()
-                        .text(text.into().to_uppercase())
-                        .font_size(9.)
-                        .font_weight(FontWeight::BOLD)
-                        .letter_spacing(TAG_LETTER_SPACING)
+                        .text(text.into())
+                        .font_size(text_size(10.))
+                        .font_weight(FontWeight::SEMI_BOLD)
                         .color(accent),
                 ),
         )
@@ -1191,14 +1219,14 @@ pub(crate) fn pill(icon: Option<Element>, text: String, accent: Color) -> Elemen
         .cross_align(Alignment::Center)
         .spacing(4.)
         .padding(Gaps::new_symmetric(2., 8.))
-        .corner_radius(CornerRadius::new_all(999.))
+        .corner_radius(rounded(999.))
         .border(border_all_color(1., colors::component_border()))
         .background(colors::component_bg())
         .maybe_child(icon)
         .child(
             label()
                 .text(text)
-                .font_size(10.)
+                .font_size(text_size(10.))
                 .font_weight(FontWeight::MEDIUM)
                 .color(accent),
         )

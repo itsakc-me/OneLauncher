@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use freya::prelude::*;
 use oneclient_common::search::{MatchScore, SearchQuery};
 use oneclient_content::packages::{CachedPackageMeta, ContentType, ProviderId};
+use oneclient_core::clusters::Cluster;
 use oneclient_core::{
     BundleFileKind, BundleFileType, BundleWithUpdateStatus, FileUpdateStatus, LinkedArtifactInfo,
 };
@@ -337,8 +338,7 @@ fn make_row(
         update_available,
         hidden,
         opted_in,
-        shadowed: false,
-        outranked: false,
+        copy_status: None,
         copies: Vec::new(),
         advanced: false,
         deleted: false,
@@ -346,6 +346,8 @@ fn make_row(
         bisect_role: None,
         locked: false,
         modpack: None,
+        added_at: installed_info.and_then(|i| i.added_at.clone()),
+        published_at: installed_info.and_then(|i| i.published_at.clone()),
     }
 }
 
@@ -419,13 +421,35 @@ fn export_rows(items: &[PackageEntry], hidden: HiddenFilter) -> Vec<PackageEntry
         .collect()
 }
 
-fn package_list_text(rows: &[PackageEntry], content_type: ContentType) -> String {
+fn list_header(cluster: &Cluster) -> String {
+    let loader = if cluster.mc_loader.is_modded() {
+        cluster.mc_loader.to_string()
+    } else {
+        "Vanilla".to_string()
+    };
+    let loader_version = cluster
+        .mc_loader_version
+        .as_deref()
+        .map_or_else(String::new, |version| format!(" {version}"));
+    format!("Minecraft {} · {loader}{loader_version}", cluster.mc_version)
+}
+
+fn package_list_text(
+    rows: &[PackageEntry],
+    content_type: ContentType,
+    header: Option<&str>,
+) -> String {
     let mut rows: Vec<&PackageEntry> = rows.iter().collect();
     rows.sort_by_key(|p| p.name.to_lowercase());
-    rows.iter()
+    let list = rows
+        .iter()
         .map(|row| export_line(row, content_type))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    match header {
+        Some(header) => format!("{header}\n\n{list}"),
+        None => list,
+    }
 }
 
 #[derive(Clone)]
@@ -534,7 +558,7 @@ fn build_tabs(categories: &[String], items: &[PackageEntry], hidden: HiddenFilte
 /// the disable path re-runs this and can proceed without it.
 fn warm_dependencies(cluster_id: i64) {
     use_hook(move || {
-        spawn_forever(async move {
+        spawn_in_window(async move {
             let Ok(state) = crate::launcher::state() else {
                 return;
             };
@@ -601,7 +625,7 @@ impl Component for PackageManager {
 
         // Cleared once on mount so the rows already rendered keep their badges for this visit
         use_hook(|| {
-            spawn_forever(async move {
+            spawn_in_window(async move {
                 let Ok(state) = crate::launcher::state() else {
                     return;
                 };
@@ -910,6 +934,7 @@ impl Component for PackageManager {
                 &bulk,
                 noun_plural,
                 export_rows(&items, hidden),
+                cluster.as_ref().map(list_header),
             ))
             .child(
                 ContentBox::new(
@@ -1016,6 +1041,7 @@ mod tests {
             display_version: None,
             provider: None,
             published_at: None,
+            added_at: None,
             seen_status: oneclient_core::SeenStatus::Seen,
             size_bytes: None,
         }
@@ -1089,12 +1115,49 @@ mod tests {
         assert_eq!(ids, ["kept"]);
         let kept = &exported[0];
         assert_eq!(
-            package_list_text(&exported, ContentType::Mod),
+            package_list_text(&exported, ContentType::Mod, None),
             format!(
                 "- {} | {} | enabled",
                 kept.name,
                 kept.bundle_name.clone().unwrap()
             )
         );
+    }
+
+    #[test]
+    fn date_sorts_put_newest_first_and_undated_last() {
+        let row = |name: &str, added: Option<&str>, published: Option<&str>| {
+            let mut row = make_row(
+                name.to_string(),
+                None,
+                ProviderId::Local,
+                0,
+                Vec::new(),
+                true,
+                false,
+                false,
+                None,
+                None,
+                name.to_string(),
+                false,
+                false,
+                true,
+            );
+            row.added_at = added.map(Into::into);
+            row.published_at = published.map(Into::into);
+            row
+        };
+        let (jan, oct) = (Some("2026-01-01T00:00:00Z"), Some("2026-10-01T00:00:00Z"));
+        let mut rows = vec![
+            row("undated", None, None),
+            row("old", jan, oct),
+            row("new", oct, jan),
+        ];
+        let names = |rows: &[PackageEntry]| rows.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+
+        SortMode::AddedDesc.sort(&mut rows);
+        assert_eq!(names(&rows), ["new", "old", "undated"]);
+        SortMode::UpdatedDesc.sort(&mut rows);
+        assert_eq!(names(&rows), ["old", "new", "undated"]);
     }
 }

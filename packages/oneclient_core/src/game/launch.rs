@@ -48,6 +48,17 @@ pub async fn launch_cluster(
     account: &MinecraftAccount,
     search_for_java: bool,
 ) -> LauncherResult<LaunchedGame> {
+    launch_cluster_with(state, cluster_id, account, search_for_java, None).await
+}
+
+#[tracing::instrument(skip(state, account))]
+pub async fn launch_cluster_with(
+    state: &Arc<LauncherState>,
+    cluster_id: i64,
+    account: &MinecraftAccount,
+    search_for_java: bool,
+    extra_jvm_arg: Option<&str>,
+) -> LauncherResult<LaunchedGame> {
     tracing::info!(cluster_id, search_for_java, "launching cluster");
 
     // Parallel clusters or not a cluster runs only once a second game would
@@ -60,7 +71,7 @@ pub async fn launch_cluster(
         return Err(GameError::AlreadyRunning(cluster_id).into());
     }
 
-    let result = start(state, cluster_id, account, search_for_java).await;
+    let result = start(state, cluster_id, account, search_for_java, extra_jvm_arg).await;
 
     if result.is_err() {
         state.games.remove(cluster_id);
@@ -73,11 +84,20 @@ pub async fn launch_cluster(
     result
 }
 
+fn jvm_args_with(profile_args: Option<&str>, extra: Option<&str>) -> String {
+    match (profile_args.unwrap_or_default(), extra) {
+        ("", Some(extra)) => extra.to_string(),
+        (args, Some(extra)) => format!("{args} {extra}"),
+        (args, None) => args.to_string(),
+    }
+}
+
 async fn start(
     state: &Arc<LauncherState>,
     cluster_id: i64,
     account: &MinecraftAccount,
     search_for_java: bool,
+    extra_jvm_arg: Option<&str>,
 ) -> LauncherResult<LaunchedGame> {
     let events = state.services.events.clone();
     let stage = |s: LaunchStage| {
@@ -292,7 +312,13 @@ async fn start(
             .await?
     };
 
-    match game_files_missing(&version_info, &java.os_arch, updated) {
+    // Stats every library and the asset tree, the same work `plan_downloads`
+    // already keeps off the runtime threads. `block_in_place` because
+    // `VersionInfo` is not `Clone` and the sweep only reads it
+    let missing = tokio::task::block_in_place(|| {
+        game_files_missing(&version_info, &java.os_arch, updated)
+    });
+    match missing {
         Ok(true) => {
             tracing::info!(cluster_id, "missing game files; repairing");
             let _ = state
@@ -385,7 +411,7 @@ async fn start(
         profile
             .mem_max
             .unwrap_or_else(oneclient_common::default_mem_max),
-        profile.launch_args.clone().unwrap_or_default(),
+        jvm_args_with(profile.launch_args.as_deref(), extra_jvm_arg),
         &java.os_arch,
         java.major,
     )?;
@@ -400,6 +426,14 @@ async fn start(
         tracing::debug!(cluster_id, mods_dir = %mods_dir.display(), "redirecting fabric mods folder");
         jvm_args.push(arg);
     }
+
+    let crash_dir = cluster.dir()?.join("crash-reports");
+    polyio::create_dir_all(&crash_dir).await.ok();
+    let error_file = crash_dir.join("hs_err_pid").display().to_string();
+    jvm_args.insert(
+        0,
+        format!("-XX:ErrorFile={}%p.log", error_file.replace('%', "%%")),
+    );
 
     let mut mc_args = arguments::minecraft_arguments(
         arg_map.get(&ArgumentType::Game).map(Vec::as_slice),
@@ -1035,6 +1069,7 @@ fn shell_quote(arg: &str) -> String {
 
 fn apply_env(command: &mut Command, profile: &GameSettingsProfile) {
     command.env_remove("_JAVA_OPTIONS");
+    oneclient_common::process::strip_appimage_env(command.as_std_mut());
     #[cfg(all(unix, not(target_os = "macos")))]
     command.env("LC_ALL", "C.UTF-8");
 
@@ -1068,6 +1103,7 @@ async fn run_hook(hook: Option<&str>, cwd: &Path) -> Option<String> {
     command.stderr(Stdio::piped());
     command.stdin(Stdio::null());
     oneclient_common::process::no_window(command.as_std_mut());
+    oneclient_common::process::strip_appimage_env(command.as_std_mut());
 
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -1207,5 +1243,18 @@ mod tests {
     fn an_unobserved_exit_counts_when_the_game_wrote_a_crash_report() {
         assert!(counts_as_crash(&Exit::Inferred, None, true));
         assert!(!counts_as_crash(&Exit::Inferred, None, false));
+    }
+}
+
+#[cfg(test)]
+mod jvm_arg_tests {
+    use super::jvm_args_with;
+
+    #[test]
+    fn the_extra_argument_lands_after_the_profile() {
+        assert_eq!(jvm_args_with(Some("-Xss2m"), Some("-Da=1")), "-Xss2m -Da=1");
+        assert_eq!(jvm_args_with(None, Some("-Da=1")), "-Da=1");
+        assert_eq!(jvm_args_with(Some("-Xss2m"), None), "-Xss2m");
+        assert_eq!(jvm_args_with(None, None), "");
     }
 }

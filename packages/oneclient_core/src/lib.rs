@@ -17,9 +17,11 @@ pub mod recovery;
 pub mod relocate;
 pub mod reporting;
 pub mod settings;
+pub mod sharing;
 pub mod simulate;
 mod state;
 pub mod storage;
+pub mod sync;
 pub mod tos;
 pub mod verify;
 pub mod versions;
@@ -41,13 +43,15 @@ pub use error::{LauncherError, LauncherResult, SentryExclusion};
 pub use game::{
     GameError, GameVersionInfo, GameVersionKind, LaunchedGame, get_loader_versions,
     get_loaders_for_version, get_version_ids, get_versions_for_loader, launch_cluster,
+    launch_cluster_with,
 };
 pub use images::ImageCacheStore;
 pub use migration::launchers::{
     ExternalDetection, ExternalImportReport, ExternalInstance, ExternalLauncher, FlaggedImportMod,
-    ImportAlternative, ImportChoices, InstanceArchive, ScreenedInstance, alternative_version_id,
-    detect_all as detect_external_launchers, detect_folder as detect_external_folder,
-    discard_instance_archive, import_instance as import_external_instance, is_instance_archive,
+    ImportAlternative, ImportChoices, InstanceArchive, ScreenedInstance, UnpublishedCheck,
+    UnpublishedFile, alternative_version_id, detect_all as detect_external_launchers,
+    detect_folder as detect_external_folder, discard_instance_archive, find_unpublished_mods,
+    import_instance as import_external_instance, instance_mods_stamp, is_instance_archive,
     open_instance_archive, same_folder as same_external_folder,
     screen_instances as screen_external_instances, sweep_instance_archives,
 };
