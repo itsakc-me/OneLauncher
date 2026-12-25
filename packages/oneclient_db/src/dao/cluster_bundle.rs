@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chrono::Utc;
 use sqlx::SqlitePool;
 
@@ -94,6 +96,21 @@ pub async fn get_bundle_tracked(
     )
     .fetch_optional(pool)
     .await
+}
+
+pub async fn has_bundle_tracked(pool: &SqlitePool, cluster_id: i64) -> Result<bool, sqlx::Error> {
+    let row = sqlx::query_scalar!(
+        r#"
+        SELECT 1 FROM cluster_artifacts
+        WHERE cluster_id = ? AND bundle_name IS NOT NULL
+        LIMIT 1
+        "#,
+        cluster_id
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.is_some())
 }
 
 pub async fn has_bundle_mapping_for_package(
@@ -358,6 +375,61 @@ pub async fn predates_bundle_choices(
     .bind(cluster_id)
     .fetch_one(pool)
     .await
+}
+
+/// `packages` go to the bundle that ships them now, and what is left of each of
+/// `bundles` follows its new name. Rows already under the new name win
+pub async fn move_to_bundles(
+    pool: &SqlitePool,
+    cluster_id: i64,
+    packages: &[(String, String, String)],
+    bundles: &HashMap<String, String>,
+    mod_type: i64,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    for (from, package_id, to) in packages {
+        for statement in [
+            "UPDATE OR IGNORE cluster_bundle_overrides SET bundle_name = ?4 \
+             WHERE cluster_id = ?1 AND bundle_name = ?2 AND package_id = ?3",
+            "DELETE FROM cluster_bundle_overrides \
+             WHERE cluster_id = ?1 AND bundle_name = ?2 AND package_id = ?3",
+            "UPDATE cluster_artifacts SET bundle_name = ?4 \
+             WHERE cluster_id = ?1 AND bundle_name = ?2 AND package_id = ?3",
+        ] {
+            sqlx::query(statement)
+                .bind(cluster_id)
+                .bind(from)
+                .bind(package_id)
+                .bind(to)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    for (from, to) in bundles {
+        for statement in [
+            "UPDATE OR IGNORE cluster_bundle_choices SET bundle_name = ?3 \
+             WHERE cluster_id = ?1 AND bundle_name = ?2",
+            "DELETE FROM cluster_bundle_choices WHERE cluster_id = ?1 AND bundle_name = ?2",
+            "UPDATE OR IGNORE cluster_bundle_type_opt_outs SET bundle_name = ?3 \
+             WHERE cluster_id = ?1 AND bundle_name = ?2",
+            "DELETE FROM cluster_bundle_type_opt_outs WHERE cluster_id = ?1 AND bundle_name = ?2",
+            "UPDATE OR IGNORE cluster_bundle_overrides SET bundle_name = ?3 \
+             WHERE cluster_id = ?1 AND bundle_name = ?2",
+            "DELETE FROM cluster_bundle_overrides WHERE cluster_id = ?1 AND bundle_name = ?2",
+            "UPDATE cluster_artifacts SET bundle_name = ?3 \
+             WHERE cluster_id = ?1 AND bundle_name = ?2 \
+             AND hash IN (SELECT hash FROM artifacts WHERE content_type = ?4)",
+        ] {
+            sqlx::query(statement)
+                .bind(cluster_id)
+                .bind(from)
+                .bind(to)
+                .bind(mod_type)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await
 }
 
 pub async fn copy_bundle_choices(

@@ -355,11 +355,16 @@ fn chosen_tags(state: DetailsState, tags: &[String], open: bool) -> Element {
                     label()
                         .text(tag.clone())
                         .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis)
                         .font_size(text_size(12.))
                         .font_weight(FontWeight::MEDIUM)
-                        .color(Color::WHITE),
+                        .color(colors::on_brand()),
                 )
-                .child(Icon::new(IconType::XClose).size(10.).color(Color::WHITE))
+                .child(
+                    Icon::new(IconType::XClose)
+                        .size(10.)
+                        .color(colors::on_brand()),
+                )
                 .into_element()
         }))
         .child(if open {

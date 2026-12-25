@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use freya::prelude::spawn_in_window;
+use freya::prelude::spawn_global;
 use freya::radio::RadioStation;
 use oneclient_cluster::SyncReport;
 use oneclient_content::packages::fabric_version;
@@ -10,7 +10,7 @@ use oneclient_db::models::ClusterId;
 use oneclient_events::{Choice, Prompt};
 use uuid::Uuid;
 
-use super::actions::{Actions, listed, modpack_job_in_shared_dir, modpack_job_running};
+use super::actions::{Actions, listed, modpack_job_running};
 use super::queries::invalidate_cluster_worlds;
 use crate::i18n::{t, tf};
 use crate::launcher::{self, off_ui};
@@ -19,7 +19,7 @@ use crate::state::{AppChannel, AppState};
 impl Actions {
     pub fn sync_from_shared_dir(&self, cluster_id: ClusterId, from: Option<String>) {
         let actions = self.clone();
-        spawn_in_window(async move {
+        spawn_global(async move {
             let Ok(state) = launcher::state() else { return };
 
             let newer = newer_shared_versions(&state, cluster_id, from.as_deref()).await;
@@ -74,7 +74,9 @@ impl Actions {
                     .send();
                 return;
             }
-            if modpack_job_running(cluster_id) || modpack_job_in_shared_dir(cluster_id).await {
+            if modpack_job_running(cluster_id)
+                || oneclient_core::busy::modpack_job_in_shared_dir(&state, cluster_id).await
+            {
                 actions
                     .notify(t("oneclient.sync_actions.failed"))
                     .body(t("oneclient.sync_actions.modpack_busy"))
@@ -124,19 +126,10 @@ impl Actions {
 
 pub(crate) async fn sync_launch_block(cluster_id: ClusterId) -> Option<&'static str> {
     let state = launcher::state().ok()?;
-    if state.games.is_syncing(cluster_id) {
-        return Some(t("oneclient.sync_actions.launch_block.this"));
+    match oneclient_core::busy::sync_launch_block(&state, cluster_id).await? {
+        oneclient_core::busy::Busy::Syncing => Some(t("oneclient.sync_actions.launch_block.this")),
+        _ => Some(t("oneclient.sync_actions.launch_block.other")),
     }
-    if !state.games.any_syncing() {
-        return None;
-    }
-    let folder_syncing = state
-        .clusters
-        .get(cluster_id)
-        .await
-        .and_then(|cluster| cluster.game_dir())
-        .is_ok_and(|dir| state.games.is_dir_syncing(&dir));
-    folder_syncing.then(|| t("oneclient.sync_actions.launch_block.other"))
 }
 
 struct ShownSync {

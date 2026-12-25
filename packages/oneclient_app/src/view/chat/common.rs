@@ -3,12 +3,13 @@ use freya::prelude::*;
 use uuid::Uuid;
 
 use crate::components::{
-    Avatar, Icon, IconType, overlay_is_topmost, use_open_level,
+    Avatar, Icon, IconType, TooltipPlacement, overlay_is_topmost, use_open_level,
+    use_tooltip_anchor,
 };
 use crate::i18n::t;
 use crate::theme::{colors, rounded, text_size};
 
-pub(super) use crate::components::use_player_name;
+pub(super) use crate::components::{inset_border, use_player_name};
 
 pub(super) const LIST_WIDTH_PX: f32 = 320.;
 pub(super) const ROW_RADIUS_PX: f32 = 8.;
@@ -17,13 +18,6 @@ pub(super) const CHIP_RADIUS_PX: f32 = 6.;
 
 pub(super) fn popup_shadow() -> Shadow {
     Shadow::from((0., 8., 24., 0., Color::from_argb(89, 0, 0, 0)))
-}
-
-pub(super) fn inset_border(color: Color) -> Border {
-    Border::new()
-        .fill(color)
-        .width(1.)
-        .alignment(BorderAlignment::Inner)
 }
 
 pub(super) fn edge_border(color: Color, top: f32, right: f32, bottom: f32) -> Border {
@@ -210,8 +204,9 @@ impl Component for HeaderButton {
         let mut hovered = use_state(|| false);
         let on_press = self.on_press.clone();
         let hot = hovered();
+        let tooltip = use_tooltip_anchor(Some(self.tooltip.into()), TooltipPlacement::default());
 
-        rect()
+        let button = rect()
             .width(Size::px(30.))
             .height(Size::px(30.))
             .center()
@@ -226,7 +221,8 @@ impl Component for HeaderButton {
                 Icon::new(self.icon)
                     .size(16.)
                     .color(colors::fg_primary().with_a(if hot { 255 } else { 178 })),
-            )
+            );
+        tooltip.attach(button)
     }
 }
 

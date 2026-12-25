@@ -1,14 +1,18 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use freya::prelude::*;
 use freya::router::*;
 
+use oneclient_cluster::logs::cluster_output_log;
 use oneclient_common::constants::DISCORD_URL;
 use oneclient_events::{CrashFix, CrashRemedy, GameCrash};
 
 use crate::Route;
+use crate::components::upload_mclogs::UploadToMclogs;
 use crate::components::{Button, Icon, IconType, OVERLAY_BASE_LEVEL, OverlayPopup, ScrollArea};
-use crate::hooks::{use_dispatch, use_link_confirm};
+use crate::hooks::{use_cluster, use_dispatch, use_link_confirm, use_log_action, use_upload_log};
+use crate::view::app::cluster::logs::{Confirm, confirm_overlay};
 use crate::i18n::{t, tf};
 use crate::theme;
 use crate::theme::{colors, rounded, text_size};
@@ -20,9 +24,6 @@ mod mods;
 use markup::{SegmentStyle, display_line, host_of, links_in, resolve_placeholders, segments};
 use mods::{mods_card, mods_height};
 
-const DISCORD_BG: Color = Color::from_argb(46, 43, 75, 255);
-const DISCORD_BORDER: Color = Color::from_argb(120, 43, 75, 255);
-
 const MAX_LINK_CHIPS: usize = 3;
 
 const CHAR_W_TEXT: f32 = 7.8;
@@ -32,7 +33,7 @@ const FIX_LINE_H: f32 = 20.;
 const V_SCROLLBAR_W: f32 = 16.;
 const H_SCROLLBAR_H: f32 = 14.;
 
-const DIALOG_W: f32 = 560.;
+const DIALOG_W: f32 = 720.;
 const DIALOG_PADDING: f32 = 24.;
 const DIALOG_SPACING: f32 = 16.;
 const BODY_SPACING: f32 = 16.;
@@ -48,7 +49,7 @@ const KIND_LABEL_H: f32 = 14.;
 const SUGGESTIONS_LABEL_H: f32 = 14.;
 const LINK_ROW_H: f32 = 26.;
 const CAUSE_LINE_H: f32 = 18.;
-const CAUSE_CHARS_PER_LINE: f32 = 66.;
+const CAUSE_CHARS_PER_LINE: f32 = 87.;
 const EXCERPT_LINE_H: f32 = 17.;
 const SUSPECT_HINT_H: f32 = 16.;
 const SUSPECT_MAX_LINES: f32 = 2.;
@@ -64,6 +65,12 @@ impl Component for CrashDialog {
         let cluster_id = crash.cluster_id;
         let dispatch = use_dispatch();
         let confirm = use_link_confirm();
+        let upload = use_upload_log();
+        let action = use_log_action();
+        let upload_confirm = use_state(|| None::<Confirm>);
+
+        let log_path =
+            use_cluster(cluster_id).and_then(|cluster| cluster_output_log(&cluster).ok());
 
         let close = dispatch.clone();
         let outside_close = dispatch.clone();
@@ -95,8 +102,15 @@ impl Component for CrashDialog {
                             .child(subtitle(&crash))
                             .child(body(&crash, confirm))
                             .child(discord_card(confirm))
-                            .child(actions(&crash, dispatch)),
+                            .child(actions(&crash, dispatch, log_path.clone(), upload_confirm)),
                     ),
+            )
+            .maybe_child(
+                (*upload_confirm.read())
+                    .zip(log_path)
+                    .map(|(kind, path)| {
+                        confirm_overlay(kind, upload_confirm, action, upload, path).into_element()
+                    }),
             )
     }
 }
@@ -463,8 +477,8 @@ fn discord_card(mut confirm: State<Option<String>>) -> impl IntoElement {
         .content(Content::Flex)
         .padding(Gaps::new_all(14.))
         .corner_radius(rounded(10.))
-        .background(DISCORD_BG)
-        .border(crate::ui::border_all_color(1., DISCORD_BORDER))
+        .background(colors::brand().with_a(46))
+        .border(crate::ui::border_all_color(1., colors::brand().with_a(120)))
         .child(
             Icon::new(IconType::MessageTextSquare01)
                 .size(22.)
@@ -540,7 +554,12 @@ fn excerpt_box(crash: &GameCrash) -> Element {
         .into_element()
 }
 
-fn actions(crash: &GameCrash, dispatch: crate::Actions) -> impl IntoElement {
+fn actions(
+    crash: &GameCrash,
+    dispatch: crate::Actions,
+    log_path: Option<PathBuf>,
+    upload_confirm: State<Option<Confirm>>,
+) -> impl IntoElement {
     let cluster_id = crash.cluster_id;
     let close = dispatch.clone();
 
@@ -550,6 +569,7 @@ fn actions(crash: &GameCrash, dispatch: crate::Actions) -> impl IntoElement {
         .main_align(Alignment::End)
         .cross_align(Alignment::Center)
         .spacing(10.)
+        .child(UploadToMclogs::new(log_path, upload_confirm))
         .child(logs_button(cluster_id, dispatch.clone()));
 
     if let Some(remedy) = crash.remedy {

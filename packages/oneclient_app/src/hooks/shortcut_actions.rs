@@ -1,12 +1,12 @@
-use freya::prelude::spawn_in_window;
+use freya::prelude::spawn_global;
 use oneclient_db::models::ClusterId;
 
 use super::actions::Actions;
 use crate::components::IconType;
 use crate::i18n::{t, tf};
 use crate::launcher;
-use crate::shortcut::{self, ShortcutRequest};
 use crate::state::{AppChannel, LaunchBlock};
+use oneclient_protocol::shortcut::{self, ShortcutRequest};
 
 impl Actions {
     pub fn request_launch_by_folder(&self, folder: String) {
@@ -67,7 +67,7 @@ impl Actions {
 
     pub fn create_cluster_shortcut(&self, cluster_id: ClusterId) {
         let actions = self.clone();
-        spawn_in_window(async move {
+        spawn_global(async move {
             let Ok(state) = launcher::state() else { return };
 
             let cluster = match state.clusters.get(cluster_id).await {

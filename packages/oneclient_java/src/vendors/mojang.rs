@@ -18,7 +18,7 @@ use crate::vendors::{JavaRuntimeProvider, JavaVendor};
 
 pub struct MojangRuntimeProvider;
 
-const INDEX_URL: &str = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+const INDEX_URL: &str = "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 
 const FILE_CONCURRENCY: usize = 16;
 
@@ -79,12 +79,13 @@ impl JavaRuntimeProvider for MojangRuntimeProvider {
     }
 
     #[tracing::instrument(level = "debug", skip(self, net))]
-    async fn list_packages(
+    async fn list_arch_packages(
         &self,
         major: Option<u32>,
+        arch: HostArch,
         net: &RequestClient,
     ) -> JavaResult<Vec<JavaPackage>> {
-        let Some(platform) = MOJANG_PLATFORM else {
+        let Some(platform) = mojang_platform(HostTarget::CURRENT.os, arch) else {
             return Ok(Vec::new());
         };
 
@@ -107,16 +108,19 @@ impl JavaRuntimeProvider for MojangRuntimeProvider {
             })
             .filter_map(|(component, entries)| {
                 let entry = entries.into_iter().next()?;
-                let this_major = leading_major(&entry.version.name)?;
-                if major.is_some_and(|filter| filter != this_major) {
+                let java_version = version_numbers(&entry.version.name)?;
+                if major.is_some_and(|filter| java_version.first() != Some(&filter)) {
                     return None;
                 }
 
                 Some(
                     JavaPackage {
                         download_url: entry.manifest.url,
-                        name: format!("{INSTALL_PREFIX}{component}-{}", entry.version.name),
-                        java_version: vec![this_major],
+                        name: format!(
+                            "{INSTALL_PREFIX}{platform}-{component}-{}",
+                            entry.version.name
+                        ),
+                        java_version,
                         vendor: JavaVendor::Mojang,
                         archive: HostTarget::CURRENT.archive(),
                         checksum: None,
@@ -127,7 +131,7 @@ impl JavaRuntimeProvider for MojangRuntimeProvider {
             })
             .collect();
 
-        packages.sort_by_key(|p| std::cmp::Reverse(p.java_version.first().copied().unwrap_or(0)));
+        super::sort_packages_by_major_desc(&mut packages);
         tracing::debug!(count = packages.len(), "listed Mojang packages");
         Ok(packages)
     }
@@ -291,16 +295,32 @@ fn leading_major(name: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-const MOJANG_PLATFORM: Option<&str> = match (HostTarget::CURRENT.os, HostTarget::CURRENT.arch) {
-    (HostOs::Windows, HostArch::X86_64) => Some("windows-x64"),
-    (HostOs::Windows, HostArch::X86) => Some("windows-x86"),
-    (HostOs::Windows, HostArch::Aarch64) => Some("windows-arm64"),
-    (HostOs::MacOs, HostArch::X86_64) => Some("mac-os"),
-    (HostOs::MacOs, HostArch::Aarch64) => Some("mac-os-arm64"),
-    (HostOs::Linux { musl: false }, HostArch::X86_64) => Some("linux"),
-    (HostOs::Linux { musl: false }, HostArch::X86) => Some("linux-i386"),
-    _ => None,
-};
+fn version_numbers(name: &str) -> Option<Vec<u32>> {
+    let major = leading_major(name)?;
+    let build = name.split('-').next().unwrap_or(name);
+    let numbers: Vec<u32> = build
+        .split('.')
+        .map_while(|part| part.parse().ok())
+        .collect();
+    if numbers.first() == Some(&major) {
+        Some(numbers)
+    } else {
+        Some(vec![major])
+    }
+}
+
+const fn mojang_platform(os: HostOs, arch: HostArch) -> Option<&'static str> {
+    match (os, arch) {
+        (HostOs::Windows, HostArch::X86_64) => Some("windows-x64"),
+        (HostOs::Windows, HostArch::X86) => Some("windows-x86"),
+        (HostOs::Windows, HostArch::Aarch64) => Some("windows-arm64"),
+        (HostOs::MacOs, HostArch::X86_64) => Some("mac-os"),
+        (HostOs::MacOs, HostArch::Aarch64) => Some("mac-os-arm64"),
+        (HostOs::Linux { musl: false }, HostArch::X86_64) => Some("linux"),
+        (HostOs::Linux { musl: false }, HostArch::X86) => Some("linux-i386"),
+        _ => None,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -312,6 +332,15 @@ mod tests {
         assert_eq!(leading_major("16.0.1.9.1_3"), Some(16));
         assert_eq!(leading_major("21.0.7"), Some(21));
         assert_eq!(leading_major("beta"), None);
+    }
+
+    #[test]
+    fn versions_keep_the_full_build() {
+        assert_eq!(version_numbers("25.0.5.1-1"), Some(vec![25, 0, 5, 1]));
+        assert_eq!(version_numbers("25.0.1"), Some(vec![25, 0, 1]));
+        assert_eq!(version_numbers("16.0.1.9.1_3"), Some(vec![16, 0, 1, 9]));
+        assert_eq!(version_numbers("8u74-cacert462b08"), Some(vec![8]));
+        assert_eq!(version_numbers("beta"), None);
     }
 
     #[test]

@@ -17,8 +17,8 @@ pub use http::HttpShareStore;
 pub use ledger::{LedgerEntry, PushState, ShareLedger};
 pub(crate) use linked::strip_linked;
 pub use linked::{
-    LinkedLedger, LinkedShare, ShareChanges, ShareUpdate, apply_update, check_update,
-    default_linked_ledger, link_import, unlink,
+    LinkedLedger, LinkedShare, ShareChanges, ShareUpdate, UnlistedApproval, apply_update,
+    check_update, default_linked_ledger, link_import, unlink,
 };
 pub use local::LocalShareStore;
 pub use store::{
@@ -250,6 +250,17 @@ pub async fn describe_payload(path: &Path) -> LauncherResult<ShareMeta> {
     })
 }
 
+pub async fn measure_share(
+    state: &Arc<LauncherState>,
+    cluster_id: i64,
+    options: ExportOptions,
+) -> LauncherResult<u64> {
+    let staging = polyio::tempdir().await?;
+    let payload = staging.dir_path().join(format!("share.{SHARE_EXTENSION}"));
+    export_cluster_with(state, cluster_id, &payload, options, None).await?;
+    Ok(polyio::stat(&payload).await?.len())
+}
+
 #[tracing::instrument(skip(state, store, ledger, progress))]
 pub async fn share_cluster(
     state: &Arc<LauncherState>,
@@ -438,6 +449,15 @@ pub async fn stop_sharing(
         Err(err) => return Err(err.into()),
     }
     ledger.forget(cluster_id, store.name()).await?;
+    // the owner follows its own share, a share that is gone leaves nothing to follow
+    let links = ledger.linked();
+    if links
+        .find(cluster_id)
+        .await?
+        .is_some_and(|link| link.code == entry.share.code)
+    {
+        links.remove(cluster_id).await?;
+    }
     if let Ok(copy) = published_copy(cluster_id) {
         polyio::remove_file(&copy).await.ok();
     }
